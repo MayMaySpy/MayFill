@@ -1,0 +1,8 @@
+<Bindings>
+  <Binding name="MAYFILL_FILL" category="BINDING_HEADER_MAYFILL">
+    MayFill_Fill()
+  </Binding>
+  <Binding name="MAYFILL_RESTACK" category="BINDING_HEADER_MAYFILL">
+    MayFill_Restack()
+  </Binding>
+</Bindings>
