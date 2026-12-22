@@ -1,6 +1,7 @@
 ## Interface: 16001
 ## Title: MayFill
 ## Notes: Fills your empty bag slots by splitting stacks, so Warplate of Burden keeps its buff. /fill for settings.
+## IconTexture: Interface\AddOns\MayFill\icon.tga
 ## Author: Maylane
 ## Version: @project-version@
 ## SavedVariables: MayFillDB

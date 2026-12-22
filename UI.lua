@@ -76,12 +76,14 @@ local function barState(s)
   return RED, s.free .. " free", false
 end
 
+local function barWanted()
+  local d = DB()
+  return d.pill and (not d.pillOnlyWarplate or ns.Wearing() or ns.Running() ~= nil)
+end
+
 local function refreshBar(s)
   if not bar then return end
   local d = DB()
-  local show = d.pill and (s.wearing or not d.pillOnlyWarplate or ns.Running() ~= nil)
-  bar:SetShown(show)
-  if not show then return end
   local c, text, pulse = barState(s)
   bar.edge:SetColorTexture(c[1], c[2], c[3], 1)
   bar.text:SetText(text)
@@ -565,9 +567,13 @@ end
 
 function ns.SetupUI()
   ns.OnChange(function()
+    local showBar = bar ~= nil and barWanted()
+    if bar then bar:SetShown(showBar) end
+    local showWindow = win ~= nil and win:IsShown()
+    if not showBar and not showWindow then return end -- nothing on screen
     local s = ns.Summary()
-    refreshBar(s)
-    refreshWindow(s)
+    if showBar then refreshBar(s) end
+    if showWindow then refreshWindow(s) end
   end)
   buildBar()
   registerOptions()

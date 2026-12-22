@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1 (2026-12-22)
+
+- Much less work in combat: bags are only read again when they change, and
+  buff changes other than Weight of Duty are ignored.
+- Does nothing on buff changes while Warplate of Burden isn't equipped.
+- MayFill has its own icon in the addon list.
+- Automatic refill now tries again by itself about 10 seconds after a refill
+  that was interrupted.
+
 ## 1.0.0 (2026-12-21)
 
 First release.

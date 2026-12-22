@@ -24,6 +24,7 @@ local BUFF_NAME = "Weight of Duty"
 local MAX_ITEMS = 8           -- items in the split list
 local STEP_TIMEOUT = 3        -- seconds to wait for one move before giving up
 local BUFF_WAIT = 30          -- the server takes a while to give the buff once bags are full
+local AUTO_RETRY = 10         -- seconds before auto-refill tries again after a failed run
 local TICK = 0.05             -- seconds between looks while a fill runs
 ns.WARPLATE, ns.BUFF, ns.MAX_ITEMS = WARPLATE, BUFF, MAX_ITEMS
 
@@ -105,6 +106,8 @@ local function itemFamily(id)
   return (f and f(id)) or 0
 end
 
+local itemPending = false -- item data was missing: redraw when it arrives
+
 -- Stack size, or nil while the game has not loaded the item yet.
 local function maxStack(id)
   if C_Item and C_Item.GetItemMaxStackSizeByID then
@@ -113,7 +116,10 @@ local function maxStack(id)
   end
   local f = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local n = f and select(8, f(id))
-  if not n and C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+  if not n then
+    itemPending = true
+    if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+  end
   return n
 end
 ns.MaxStack = maxStack
@@ -125,6 +131,7 @@ function ns.ItemName(id)
     local g = (C_Item and C_Item.GetItemInfo) or GetItemInfo
     n = g and g(id)
   end
+  if not n then itemPending = true end
   return n or ("item " .. id)
 end
 
@@ -181,6 +188,12 @@ function ns.HasBuff()
     if ok and aura then return true end
   end
   local want, found = buffName(), false
+  -- One lookup where the game has it, instead of walking every buff.
+  if C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName then
+    local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", want, "HELPFUL")
+    if not ok or (issecretvalue and issecretvalue(aura)) then return nil end
+    return aura ~= nil
+  end
   local ok = pcall(eachBuff, function(name, spellId)
     if spellId == BUFF or name == want then found = true return true end
   end)
@@ -191,6 +204,10 @@ end
 ---------------------------------------------------------------------------
 -- Looking at the bags
 ---------------------------------------------------------------------------
+
+-- The last look at the bags, for everything that only displays or counts.
+-- Dropped when the bags change; fills and restacks always look again.
+local bagCache
 
 -- One look at the bags: the stacks of each item and every empty slot.
 local function scan()
@@ -212,8 +229,11 @@ local function scan()
       end
     end
   end
+  bagCache = s
   return s
 end
+
+local function bags() return bagCache or scan() end
 
 -- Items that could be split off: stacks of 2 or more, minus 1 per stack.
 local function spareOf(stacks)
@@ -272,7 +292,7 @@ end
 
 -- What the window and the quick bar show.
 function ns.Summary()
-  local s = scan()
+  local s = bags()
   local order = sourceOrder(s)
   local fillable, special, spare = 0, 0, 0
   for _, e in ipairs(s.empty) do
@@ -297,7 +317,7 @@ end
 -- Stackable items in the bags that are not in the list yet, most first
 -- (for the window's "Add from bags" list).
 function ns.BagStackables()
-  local s, inList, out = scan(), {}, {}
+  local s, inList, out = bags(), {}, {}
   for _, id in ipairs(CDB.items) do inList[id] = true end
   for _, id in ipairs(s.ids) do
     local m = maxStack(id)
@@ -367,10 +387,14 @@ function ns.Running() return run and run.mode, run and run.done, run and run.tot
 local function finish(reason)
   local r = run
   run = nil
+  bagCache = nil
   driver:Hide()
   if GetCursorInfo() then ClearCursor() end
   dbg("finished", r.mode, reason, r.done .. " moves")
-  if r.auto and reason ~= "done" then lastAutoFail = GetTime() end
+  if r.auto and reason ~= "done" then
+    lastAutoFail = GetTime()
+    C_Timer.After(AUTO_RETRY + 0.5, function() ns.RequestWatch() end)
+  end
 
   if reason == "combat" then
     say("stopped: you entered combat. " .. r.done .. " moved so far.")
@@ -538,6 +562,7 @@ function ns.Fill(auto)
     if not auto then print(TAG .. "put down the item on your cursor first.") end
     return false
   end
+  bagCache = nil
   local sum = ns.Summary()
   if not sum.hasSources then
     if not auto then print(TAG .. "pick an item to split first: drag one onto the /fill window.") end
@@ -614,7 +639,7 @@ local function watch()
   hadBuff = buff
 
   if DB.autoRefill and not buff and not restackPause and not InCombatLockdown()
-      and GetTime() - lastAutoFail > 10 then
+      and GetTime() - lastAutoFail > AUTO_RETRY then
     local sum = ns.Summary()
     if sum.canFill > 0 then ns.Fill(true) end
   end
@@ -635,12 +660,29 @@ local listeners = {}
 function ns.OnChange(fn) listeners[#listeners + 1] = fn end
 
 local changePending = false
+local drawnBuff -- the buff state at the last redraw
 function ns.Changed()
   if changePending then return end
   changePending = true
   C_Timer.After(0.1, function()
     changePending = false
+    drawnBuff = ns.HasBuff()
     for _, fn in ipairs(listeners) do fn() end
+  end)
+end
+
+-- Buffs change all the time in a fight. Only Weight of Duty matters here, so
+-- look at that one and do nothing more unless it came or went.
+local auraPending = false
+local function auraChanged()
+  if auraPending or not ns.Wearing() then return end
+  auraPending = true
+  C_Timer.After(0.2, function()
+    auraPending = false
+    if not ns.Wearing() then return end
+    local buff = ns.HasBuff()
+    if buff ~= hadBuff then requestWatch() end
+    if buff ~= drawnBuff then ns.Changed() end
   end)
 end
 
@@ -696,10 +738,15 @@ f:SetScript("OnEvent", function(_, event, arg1)
     if run then finish("combat") end
     ns.Changed()
   elseif event == "UNIT_AURA" then
-    if arg1 == "player" then requestWatch() ns.Changed() end
+    if arg1 == "player" then auraChanged() end
   elseif event == "GET_ITEM_INFO_RECEIVED" then
-    ns.Changed()
-  else
+    if itemPending then
+      itemPending = false
+      ns.Changed()
+    end
+  else -- bags or equipment changed, or combat ended
+    bagCache = nil
+    if event == "PLAYER_EQUIPMENT_CHANGED" then fullSince = nil end
     requestWatch()
     ns.Changed()
   end
@@ -729,6 +776,7 @@ SlashCmdList.MAYFILL = function(msg)
     DB.debug = not DB.debug
     print(TAG .. "debug " .. (DB.debug and "on - each move is printed in chat" or "off"))
   elseif msg == "status" then
+    bagCache = nil
     local s = ns.Summary()
     print(TAG .. "Warplate " .. (s.wearing and "equipped" or "not equipped")
       .. ", buff " .. (s.buff == nil and "unknown" or s.buff and "active" or "missing")
