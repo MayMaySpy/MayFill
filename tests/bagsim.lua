@@ -161,7 +161,7 @@ end
 S.ns, S.reset, S.pump = ns, reset, pump
 function S.bag(b) return bags[b] end
 function S.setCursor(c) cursor = c end
-function S.event(e, a) f.scripts.OnEvent(f, e, a) end
+function S.event(e, ...) f.scripts.OnEvent(f, e, ...) end
 function S.said(text)
   for _, l in ipairs(S.printed) do if l:find(text, 1, true) then return true end end
   return false

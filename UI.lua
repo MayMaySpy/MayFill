@@ -1,7 +1,7 @@
 -- MayFill window (/fill) and the quick bar.
 --
 -- The quick bar shows the Warplate, how many slots are free and whether the
--- buff is up, with Restack and Auto buttons. Click the icon: fill.
+-- buff is up, with Make room, Restack, Loot and Auto buttons. Click the icon: fill.
 -- Shift-click: restack. Right-click: window.
 -- The window holds the list of items to split and the settings.
 
@@ -15,6 +15,9 @@ local GREEN = { 0.30, 0.85, 0.40 }
 local ORANGE = { 1.00, 0.60, 0.15 }
 local RED = { 0.95, 0.30, 0.30 }
 local GREY = { 0.55, 0.57, 0.62 }
+local LOOT_TIP = "When you are the master looter and a boss dies, free some slots as soon as combat ends. "
+  .. "Wait for \"Ready to loot\" before you open the corpse. Your bags are filled again "
+  .. "20 seconds after you close the loot window, or after 3 minutes if you don't open one."
 local FALLBACK_ICON = "Interface\\Icons\\INV_Chest_Plate16"
 
 local function label(parent, text, template)
@@ -48,6 +51,8 @@ local function statusText(s)
   local mode, done, total = ns.Running()
   if mode == "fill" then return hex(ACCENT) .. "Filling... " .. done .. " / " .. total .. "|r" end
   if mode == "restack" then return hex(ACCENT) .. "Restacking... " .. done .. "|r" end
+  if mode == "room" then return hex(ACCENT) .. "Making room... " .. done .. "|r" end
+  if ns.LootReady() then return hex(GREEN) .. "Ready to loot|r" end
   local buff
   if not s.wearing then buff = hex(GREY) .. "Warplate of Burden not equipped|r"
   elseif s.buff == nil then buff = hex(GREY) .. "Buff: can't be read|r"
@@ -59,7 +64,7 @@ end
 
 ---------------------------------------------------------------------------
 -- Quick bar: the Warplate icon (click to fill), what's going on, and
--- Restack / Auto buttons, without opening the window.
+-- Make room / Restack / Loot / Auto buttons, without opening the window.
 ---------------------------------------------------------------------------
 
 local bar
@@ -68,6 +73,8 @@ local function barState(s)
   local mode, done, total = ns.Running()
   if mode == "fill" then return ACCENT, "Filling " .. done .. "/" .. total, false end
   if mode == "restack" then return ACCENT, "Restacking", false end
+  if mode == "room" then return ACCENT, "Making room...", false end
+  if ns.LootReady() then return GREEN, "Ready to loot", false end
   if not s.wearing then return GREY, "No Warplate", false end
   if s.buff then return GREEN, "Buff active", false end
   if s.waiting then return ACCENT, "Waiting for buff", false end
@@ -102,6 +109,8 @@ local function refreshBar(s)
 
   local mode = ns.Running()
   bar.restack:SetText(mode == "restack" and "Stop" or "Restack")
+  bar.room:SetText(mode == "room" and "Stop" or "Make room")
+  bar.loot:SetText(d.lootMode and hex(GREEN) .. "Loot: on|r" or hex(GREY) .. "Loot: off|r")
   if d.autoRefill and ns.AutoPaused() then
     bar.auto:SetText(hex(ORANGE) .. "Auto: paused|r")
   elseif d.autoRefill then
@@ -137,7 +146,7 @@ end
 
 local function buildBar()
   bar = CreateFrame("Frame", "MayFillBar", UIParent)
-  bar:SetSize(222, 44)
+  bar:SetSize(300, 44)
   bar:SetFrameStrata("HIGH")
   bar:SetClampedToScreen(true)
   bar:SetMovable(true)
@@ -234,7 +243,7 @@ local function buildBar()
   bar.sub:SetWordWrap(false)
   color(bar.sub, GREY)
 
-  -- Restack and Auto
+  -- Make room and Loot on the left, Restack and Auto on the right
   bar.restack = smallButton(bar, 68)
   bar.restack:SetPoint("TOPRIGHT", -5, -4)
   bar.restack:SetScript("OnClick", function() ns.Restack() end)
@@ -245,10 +254,31 @@ local function buildBar()
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetText("Refill automatically")
     GameTooltip:AddLine("When Weight of Duty drops and you have items to split, fill again on its "
-      .. "own (out of combat). Pauses after a Restack until you fill again.", 0.8, 0.8, 0.8, true)
+      .. "own (out of combat). Pauses after a Restack or Make room until you fill again.", 0.8, 0.8, 0.8, true)
     GameTooltip:Show()
   end)
   bar.auto:SetScript("OnLeave", GameTooltip_Hide)
+  bar.room = smallButton(bar, 76)
+  bar.room:SetPoint("TOPRIGHT", bar.restack, "TOPLEFT", -2, 0)
+  bar.room:SetScript("OnClick", function() ns.MakeRoom() end)
+  bar.room:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Make room")
+    GameTooltip:AddLine("Merge just enough split stacks to free " .. DB().roomSlots
+      .. " slot(s) for loot. They stay free until you click Fill.", 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  bar.room:SetScript("OnLeave", GameTooltip_Hide)
+  bar.loot = smallButton(bar, 76)
+  bar.loot:SetPoint("TOPRIGHT", bar.room, "BOTTOMRIGHT", 0, -2)
+  bar.loot:SetScript("OnClick", function() ns.SetLootMode(not DB().lootMode) end)
+  bar.loot:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Master loot mode")
+    GameTooltip:AddLine(LOOT_TIP, 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  bar.loot:SetScript("OnLeave", GameTooltip_Hide)
 end
 
 ---------------------------------------------------------------------------
@@ -299,14 +329,18 @@ local function refreshWindow(s)
   local mode = ns.Running()
   win.fill:SetText(mode == "fill" and "Stop" or "Fill bags")
   win.restack:SetText(mode == "restack" and "Stop" or "Restack")
-  win.fill:SetEnabled(mode ~= "restack")
-  win.restack:SetEnabled(mode ~= "fill")
+  win.room:SetText(mode == "room" and "Stop" or "Make room")
+  win.fill:SetEnabled(mode == nil or mode == "fill")
+  win.restack:SetEnabled(mode == nil or mode == "restack")
+  win.room:SetEnabled(mode == nil or mode == "room")
 
   win.opt.pill:SetChecked(d.pill)
   win.opt.only:SetChecked(d.pillOnlyWarplate)
   win.opt.lock:SetChecked(d.pillLocked)
   win.opt.chat:SetChecked(d.chat)
   win.opt.auto:SetChecked(d.autoRefill)
+  win.opt.loot:SetChecked(d.lootMode)
+  win.slotCount:SetText(d.roomSlots)
 
   if win.picker:IsShown() then win.picker:refresh() end
 end
@@ -369,7 +403,7 @@ end
 
 local function buildWindow()
   win = CreateFrame("Frame", "MayFillFrame", UIParent, "BasicFrameTemplateWithInset")
-  win:SetSize(W, 500)
+  win:SetSize(W, 562)
   win:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
   win:SetFrameStrata("DIALOG")
   win:SetToplevel(true)
@@ -470,13 +504,16 @@ local function buildWindow()
   anyText:SetPoint("LEFT", win.any, "RIGHT", 2, 1)
 
   -- Actions
-  win.fill = button(win, "Fill bags", 130)
+  win.fill = button(win, "Fill bags", 110)
   win.fill:SetPoint("TOPLEFT", win.any, "BOTTOMLEFT", 4, -12)
   win.fill:SetScript("OnClick", function() ns.Fill() end)
-  win.restack = button(win, "Restack", 130)
+  win.restack = button(win, "Restack", 110)
   win.restack:SetPoint("LEFT", win.fill, "RIGHT", 8, 0)
   win.restack:SetScript("OnClick", function() ns.Restack() end)
-  local actHint = label(win, "Restack merges the split stacks back, e.g. before you loot.")
+  win.room = button(win, "Make room", 110)
+  win.room:SetPoint("LEFT", win.restack, "RIGHT", 8, 0)
+  win.room:SetScript("OnClick", function() ns.MakeRoom() end)
+  local actHint = label(win, "Restack merges all split stacks, Make room only a few to loot.")
   actHint:SetPoint("TOPLEFT", win.fill, "BOTTOMLEFT", 0, -6)
   color(actHint, GREY)
 
@@ -511,7 +548,7 @@ local function buildWindow()
     prev = cb
   end
   check("pill", "Show quick bar", "A small bar with the Warplate icon (click it to fill), free slots, "
-    .. "buff state, and Restack and Auto buttons. /fill reset brings it back to the middle.",
+    .. "buff state, and buttons for the rest. /fill reset brings it back to the middle.",
     function(v) DB().pill = v end)
   check("only", "Only while wearing Warplate of Burden", "Hide the quick bar when you don't wear it.",
     function(v) DB().pillOnlyWarplate = v end)
@@ -521,8 +558,23 @@ local function buildWindow()
     function(v) DB().chat = v end)
   check("auto", "Refill automatically (out of combat)",
     "When the buff drops and you have items to split, fill again on its own. "
-    .. "Pauses after you Restack until you click Fill again.",
+    .. "Pauses after you Restack or Make room until you click Fill again.",
     function(v) ns.SetAuto(v) end)
+  check("loot", "Master loot mode: make room after a boss kill", LOOT_TIP,
+    function(v) ns.SetLootMode(v) end)
+
+  local slotText = label(win, "Slots to free", "GameFontHighlight")
+  slotText:SetPoint("TOPLEFT", win.opt.loot, "BOTTOMLEFT", 34, -4)
+  local less = button(win, "-", 24)
+  less:SetPoint("LEFT", slotText, "RIGHT", 10, 0)
+  less:SetScript("OnClick", function() ns.SetRoomSlots(DB().roomSlots - 1) end)
+  win.slotCount = label(win, "", "GameFontHighlight")
+  win.slotCount:SetWidth(24)
+  win.slotCount:SetJustifyH("CENTER")
+  win.slotCount:SetPoint("LEFT", less, "RIGHT", 2, 0)
+  local more = button(win, "+", 24)
+  more:SetPoint("LEFT", win.slotCount, "RIGHT", 2, 0)
+  more:SetScript("OnClick", function() ns.SetRoomSlots(DB().roomSlots + 1) end)
 
   win.picker = buildPicker()
   win:SetScript("OnShow", function() refreshWindow(ns.Summary()) end)

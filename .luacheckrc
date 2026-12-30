@@ -9,18 +9,20 @@ ignore = { "212" } -- unused arguments: the game decides what callbacks get
 -- Names the addon creates: saved settings, key bindings, slash commands.
 globals = {
   "BINDING_HEADER_MAYFILL", "BINDING_NAME_MAYFILL_FILL", "BINDING_NAME_MAYFILL_RESTACK",
-  "MayFillCharDB", "MayFillDB", "MayFill_Fill", "MayFill_Restack", "SLASH_MAYFILL1",
+  "BINDING_NAME_MAYFILL_ROOM",
+  "MayFillCharDB", "MayFillDB", "MayFill_Fill", "MayFill_Restack", "MayFill_Room", "SLASH_MAYFILL1",
   "SLASH_MAYFILL2", "SlashCmdList",
 }
 
 -- What it uses from the game.
 read_globals = {
-  "Baganator", "C_Container", "C_Item", "C_Spell", "C_Timer", "C_UnitAuras", "ClearCursor",
-  "CreateFrame", "GameTooltip", "GameTooltip_Hide", "GetContainerItemInfo",
+  "Baganator", "C_Container", "C_Item", "C_PartyInfo", "C_Spell", "C_Timer", "C_UnitAuras", "ClearCursor",
+  "CreateFrame", "Enum", "GameTooltip", "GameTooltip_Hide", "GetContainerItemInfo",
   "GetContainerNumFreeSlots", "GetContainerNumSlots", "GetCursorInfo", "GetInventoryItemID",
-  "GetItemFamily", "GetItemIcon", "GetItemInfo", "GetItemInfoInstant", "GetSpellInfo", "GetTime",
+  "GetItemFamily", "GetItemIcon", "GetItemInfo", "GetItemInfoInstant", "GetLootMethod", "GetSpellInfo", "GetTime",
   "HideUIPanel", "INVSLOT_CHEST", "InCombatLockdown", "InterfaceOptionsFrame",
-  "InterfaceOptions_AddCategory", "IsShiftKeyDown", "NUM_BAG_SLOTS", "PickupContainerItem",
+  "InterfaceOptions_AddCategory", "IsInGroup", "IsInRaid", "IsShiftKeyDown", "NUM_BAG_SLOTS", "PickupContainerItem",
   "Settings", "SettingsPanel", "SplitContainerItem", "UIParent", "UISpecialFrames", "UnitBuff",
+  "UnitIsDeadOrGhost", "UnitIsUnit",
   "bit", "issecretvalue", "strjoin", "strtrim", "tinsert", "tostringall",
 }

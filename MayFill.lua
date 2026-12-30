@@ -4,6 +4,8 @@
 -- /fill            open the window
 -- /fill go         fill your bags now
 -- /fill restack    merge the split stacks back together
+-- /fill room       merge just enough split stacks to free a few slots
+-- /fill loot       switch Master loot mode on or off
 -- /fill stop       stop a fill or restack that is running
 -- /fill auto       switch automatic refill on or off
 -- /fill reset      move the quick bar back to the middle of the screen
@@ -13,6 +15,10 @@
 -- How a fill works: one move at a time, split 1 item off a stack you chose
 -- and drop it into an empty slot, then wait until the server has confirmed
 -- the move (the slots unlock) before the next one. Never in combat.
+--
+-- Master loot mode: items you assign to yourself go straight into your bags,
+-- and loot addons assign them the moment the corpse opens. So the room is made
+-- before that, when a boss dies, and filled again once you have looted.
 
 local ADDON, ns = ...
 local TAG = "|cff45a0ffMayFill:|r "
@@ -25,6 +31,10 @@ local MAX_ITEMS = 8           -- items in the split list
 local STEP_TIMEOUT = 3        -- seconds to wait for one move before giving up
 local BUFF_WAIT = 30          -- the server takes a while to give the buff once bags are full
 local AUTO_RETRY = 10         -- seconds before auto-refill tries again after a failed run
+local LOOT_REFILL = 20        -- seconds after the loot window closes before bags are filled again
+local LOOT_UNOPENED = 180     -- ... or after making room, when no loot window was opened at all
+local LOOT_TRIES = 3          -- attempts at making room or refilling when a move goes wrong
+local MAX_ROOM = 20           -- most slots "Make room" can be set to
 local TICK = 0.05             -- seconds between looks while a fill runs
 ns.WARPLATE, ns.BUFF, ns.MAX_ITEMS = WARPLATE, BUFF, MAX_ITEMS
 
@@ -34,6 +44,8 @@ local DEFAULTS = {
   pillLocked = false,
   chat = true,              -- chat lines: fill results, buff lost
   autoRefill = false,       -- refill on its own when the buff drops
+  lootMode = false,         -- master looter: make room after a boss kill, refill after looting
+  roomSlots = 5,            -- how many slots "Make room" frees
   debug = false,
 }
 local CHAR_DEFAULTS = {
@@ -199,6 +211,35 @@ function ns.HasBuff()
   end)
   if not ok then return nil end
   return found
+end
+
+---------------------------------------------------------------------------
+-- Master looter
+---------------------------------------------------------------------------
+
+local function secret(v) return issecretvalue ~= nil and issecretvalue(v) end
+
+-- true / false, or nil when the game won't tell us.
+function ns.IsMasterLooter()
+  if not IsInGroup or not IsInGroup() then return false end
+  local PI = C_PartyInfo
+  local method, partyID, raidID
+  if PI and PI.GetLootMethod and Enum and Enum.LootMethod then
+    method, partyID, raidID = PI.GetLootMethod()
+    if secret(method) or secret(partyID) or secret(raidID) then return nil end
+    if method ~= Enum.LootMethod.Masterlooter then return false end
+  elseif GetLootMethod then
+    method, partyID, raidID = GetLootMethod()
+    if method ~= "master" then return false end
+  else
+    return nil
+  end
+  if IsInRaid() and raidID then
+    local me = UnitIsUnit("raid" .. raidID, "player")
+    if secret(me) then return nil end
+    return me and true or false
+  end
+  return partyID == 0
 end
 
 ---------------------------------------------------------------------------
@@ -377,10 +418,19 @@ end
 ---------------------------------------------------------------------------
 
 local run            -- { mode, done, total, wait, since, auto }
-local restackPause   -- after a Restack, auto-refill waits for your next Fill
+local restackPause   -- after a Restack or Make room, auto-refill waits for your next Fill
+local loot           -- Master loot mode, from boss kill to refill: { refill, moved, tries, ready, owed, due }
+local lootRunEnded   -- set below: what Master loot mode does when its run ends
 local lastAutoFail = 0
 local driver = CreateFrame("Frame")
 driver:Hide()
+
+-- Free slots any item can go into (loot doesn't fit a quiver or soul bag).
+local function normalFree(s)
+  local n = 0
+  for _, e in ipairs(s.empty) do if e.bagType == 0 then n = n + 1 end end
+  return n
+end
 
 function ns.Running() return run and run.mode, run and run.done, run and run.total end
 
@@ -408,6 +458,13 @@ local function finish(reason)
     say("stopped.")
   elseif r.mode == "restack" then
     say(r.done > 0 and "restacked (" .. r.done .. " moves)." or "nothing to restack.")
+  elseif r.mode == "room" then
+    local free = normalFree(scan())
+    if free < r.target then
+      say("only " .. free .. " free slot(s): there are no more split stacks to merge.")
+    else
+      say(free .. " free slot(s), ready to loot." .. (r.loot and "" or " Click Fill when you're done."))
+    end
   else
     local sum = ns.Summary()
     if sum.fillable > 0 then
@@ -433,6 +490,7 @@ local function finish(reason)
       end)
     end
   end
+  if r.loot then lootRunEnded(r, reason) end
   ns.Changed()
 end
 
@@ -511,6 +569,55 @@ local function restackStep(s)
   return false
 end
 
+-- One move towards run.target free slots: empty the smallest stack that the
+-- item's other stacks have room for. false when there is enough room, or
+-- nothing left to merge.
+local function roomStep(s)
+  if normalFree(s) >= run.target then return false end
+  local ids, seen = {}, {}
+  for _, id in ipairs(CDB.items) do seen[id] = true; ids[#ids + 1] = id end
+  for id in pairs(CDB.touched) do
+    if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
+  end
+  local src, dst, srcID, srcMax
+  for _, id in ipairs(ids) do
+    local m = maxStack(id)
+    if m and m > 1 then
+      local small, room = nil, 0
+      for _, p in ipairs(s.byItem[id] or {}) do
+        if not p.locked and p.count < m then
+          room = room + m - p.count
+          local _, bagType = bagFree(p.bag)
+          if bagType == 0 and (not small or p.count < small.count) then small = p end
+        end
+      end
+      -- Its own room doesn't count: the whole stack has to fit elsewhere.
+      if small and room - (m - small.count) >= small.count and (not src or small.count < src.count) then
+        src, srcID, srcMax, dst = small, id, m, nil
+        for _, p in ipairs(s.byItem[id]) do
+          if p ~= small and not p.locked and p.count < m then
+            local fitsAll = m - p.count >= small.count
+            local bestFits = dst and m - dst.count >= small.count
+            if not dst or (fitsAll and not bestFits)
+                or (fitsAll and p.count > dst.count) or (not bestFits and p.count < dst.count) then
+              dst = p
+            end
+          end
+        end
+      end
+    end
+  end
+  if not src then return false end
+  local n = math.min(srcMax - dst.count, src.count)
+  if n == src.count then pickup(src.bag, src.slot) else split(src.bag, src.slot, n) end
+  if not GetCursorInfo() then return "failed" end
+  pickup(dst.bag, dst.slot)
+  if GetCursorInfo() then return "failed" end
+  dbg("room: moved", n, ns.ItemName(srcID), "from", src.bag .. ":" .. src.slot, "onto", dst.bag .. ":" .. dst.slot)
+  moved({ src, dst })
+  return true
+end
+
 local function step()
   if not run then driver:Hide() return end
   if InCombatLockdown() then return finish("combat") end
@@ -525,7 +632,9 @@ local function step()
   if GetCursorInfo() then return finish("cursor") end
   local s = scan()
   local r
-  if run.mode == "fill" then r = fillStep(s) else r = restackStep(s) end
+  if run.mode == "fill" then r = fillStep(s)
+  elseif run.mode == "room" then r = roomStep(s)
+  else r = restackStep(s) end
   if r == "failed" then return finish("failed") end
   if not r then finish("done") end
 end
@@ -542,6 +651,7 @@ local function start(mode, auto)
   if run then return end
   run = { mode = mode, done = 0, total = 0, auto = auto }
   if mode == "fill" then run.total = ns.Summary().canFill end
+  if mode == "room" then run.target = DB.roomSlots end
   dbg("start", mode, auto and "(auto)" or "")
   elapsed = TICK -- first move right away
   driver:Show()
@@ -582,7 +692,7 @@ function ns.Fill(auto)
     if not auto then print(TAG .. "nothing to split: your items need stacks of 2 or more.") end
     return false
   end
-  if not auto then restackPause = false end
+  if not auto then restackPause, loot = false, nil end
   start("fill", auto)
   return true
 end
@@ -591,8 +701,22 @@ function ns.Restack()
   if run then ns.Stop() return end
   if InCombatLockdown() then print(TAG .. "can't move items in combat.") return end
   if GetCursorInfo() then print(TAG .. "put down the item on your cursor first.") return end
-  restackPause = true
+  restackPause, loot = true, nil
   start("restack")
+end
+
+-- Free DB.roomSlots slots and keep them free until the next Fill.
+function ns.MakeRoom()
+  if run then ns.Stop() return end
+  if InCombatLockdown() then print(TAG .. "can't move items in combat.") return end
+  if GetCursorInfo() then print(TAG .. "put down the item on your cursor first.") return end
+  restackPause, loot = true, nil
+  start("room")
+end
+
+function ns.SetRoomSlots(n)
+  DB.roomSlots = math.max(1, math.min(MAX_ROOM, n))
+  ns.Changed()
 end
 
 function ns.Stop()
@@ -604,9 +728,132 @@ function ns.AutoPaused() return restackPause and true or false end
 -- Switching Auto on also ends a pause from an earlier Restack.
 function ns.SetAuto(v)
   DB.autoRefill = v and true or false
-  if v then restackPause = false end
+  if v then restackPause, loot = false, nil end
   print(TAG .. "refill automatically " .. (v and "on" or "off"))
   if ns.RequestWatch then ns.RequestWatch() end
+  ns.Changed()
+end
+
+---------------------------------------------------------------------------
+-- Master loot mode: boss dies -> make room -> you loot -> fill again
+---------------------------------------------------------------------------
+
+local bossDead = false -- a boss died while you were master looter: make room when possible
+local lootOpen = false -- the loot window is open
+local lootTimer = 0    -- only the newest refill countdown counts
+
+-- Items can't be moved right now. The event that ends it tries again.
+local function blocked()
+  return InCombatLockdown() or (UnitIsDeadOrGhost ~= nil and UnitIsDeadOrGhost("player"))
+end
+
+local refillAfterLoot
+local function refillIn(seconds)
+  lootTimer = lootTimer + 1
+  local mine = lootTimer
+  C_Timer.After(seconds, function()
+    if loot and mine == lootTimer then refillAfterLoot() end
+  end)
+end
+
+function refillAfterLoot()
+  if lootOpen then return end -- closing it starts the countdown again
+  if blocked() then loot.due = true return end
+  if run or GetCursorInfo() then refillIn(2) return end
+  loot.due, loot.ready = false, false
+  restackPause = false
+  if ns.Fill(true) then run.loot = true else loot = nil end
+  ns.Changed()
+end
+
+local function makeLootRoom()
+  if blocked() then bossDead = true return end
+  local last
+  if run then
+    if run.mode == "restack" then loot = nil return end -- your own Restack makes room already
+    last, run = run.wait, nil -- a fill: take over, once its last move is through
+  end
+  restackPause = true
+  loot.owed = false
+  start("room")
+  run.loot, run.wait, run.since = true, last, GetTime()
+end
+
+local function bossLoot()
+  if not bossDead or blocked() then return end
+  bossDead = false
+  lootTimer = lootTimer + 1
+  -- If you had paused refilling yourself, it stays paused after the loot.
+  loot = loot or { refill = not restackPause }
+  loot.tries, loot.ready, loot.due = 0, false, false
+  makeLootRoom()
+end
+
+function lootRunEnded(r, reason)
+  if not loot then return end
+  local broke = reason == "timeout" or reason == "cursor" or reason == "failed"
+  if broke then loot.tries = loot.tries + 1 end
+  if r.mode == "fill" then
+    if reason == "combat" then loot.due = true
+    elseif broke and loot.tries < LOOT_TRIES then refillIn(5)
+    else loot = nil end
+    return
+  end
+  if r.done > 0 then loot.moved = true end
+  if reason == "combat" then
+    bossDead = true
+  elseif broke and loot.tries < LOOT_TRIES then
+    local this = loot
+    C_Timer.After(1, function()
+      if loot == this and not run then makeLootRoom() end
+    end)
+  elseif not loot.refill then
+    loot = nil
+  elseif loot.moved or (DB.autoRefill and ns.Wearing()) then
+    loot.ready, loot.owed, loot.tries = true, true, 0 -- owed until a refill is through
+    if not lootOpen then refillIn(LOOT_UNOPENED) end
+  else -- nothing was moved, so there is nothing to put back
+    loot, restackPause = nil, false
+  end
+end
+
+local function lootEvent(event, ...)
+  if event == "ENCOUNTER_START" then
+    bossDead = false
+  elseif event == "ENCOUNTER_END" then
+    local success = select(5, ...)
+    dbg("boss fight over, success:", success, "master looter:", ns.IsMasterLooter())
+    if success == 1 and DB.lootMode and ns.IsMasterLooter() then
+      bossDead = true
+      bossLoot()
+    end
+  elseif event == "LOOT_OPENED" then
+    lootOpen = true
+    lootTimer = lootTimer + 1
+    if loot then
+      loot.due = false
+      -- Opened again while the bags were being filled: make room once more.
+      if run and run.loot and run.mode == "fill" then makeLootRoom() end
+    end
+  elseif event == "LOOT_CLOSED" then
+    lootOpen = false
+    if loot and loot.owed then refillIn(LOOT_REFILL) end
+  end
+end
+
+-- Combat ended, or you are alive again.
+local function lootUnblocked()
+  if bossDead then bossLoot()
+  elseif loot and loot.due and not blocked() then refillAfterLoot() end
+end
+
+function ns.LootReady() return loot ~= nil and loot.ready == true end
+
+function ns.SetLootMode(v)
+  DB.lootMode = v and true or false
+  if not v then bossDead = false end
+  print(TAG .. "Master loot mode " .. (v and "on: after a boss kill it frees " .. DB.roomSlots
+    .. " slot(s) if you are the master looter" or "off"))
   ns.Changed()
 end
 
@@ -614,8 +861,10 @@ end
 BINDING_HEADER_MAYFILL = "MayFill"
 BINDING_NAME_MAYFILL_FILL = "Fill bags"
 BINDING_NAME_MAYFILL_RESTACK = "Restack"
+BINDING_NAME_MAYFILL_ROOM = "Make room"
 function MayFill_Fill() ns.Fill() end
 function MayFill_Restack() ns.Restack() end
+function MayFill_Room() ns.MakeRoom() end
 
 ---------------------------------------------------------------------------
 -- Watching the buff (chat line, auto-refill)
@@ -714,8 +963,12 @@ reg("PLAYER_EQUIPMENT_CHANGED")
 reg("PLAYER_REGEN_DISABLED")
 reg("PLAYER_REGEN_ENABLED")
 reg("GET_ITEM_INFO_RECEIVED")
+reg("PLAYER_ALIVE")
+reg("PLAYER_UNGHOST")
+local LOOT_EVENTS = { ENCOUNTER_START = true, ENCOUNTER_END = true, LOOT_OPENED = true, LOOT_CLOSED = true }
+for event in pairs(LOOT_EVENTS) do reg(event) end
 
-f:SetScript("OnEvent", function(_, event, arg1)
+f:SetScript("OnEvent", function(_, event, arg1, ...)
   if event == "ADDON_LOADED" then
     if arg1 ~= ADDON then return end
     MayFillDB = Merge(MayFillDB or {}, DEFAULTS)
@@ -734,6 +987,8 @@ f:SetScript("OnEvent", function(_, event, arg1)
     end
     hadBuff = ns.Wearing() and ns.HasBuff() or nil
     ns.Changed()
+  elseif LOOT_EVENTS[event] then
+    lootEvent(event, arg1, ...)
   elseif event == "PLAYER_REGEN_DISABLED" then
     if run then finish("combat") end
     ns.Changed()
@@ -747,6 +1002,9 @@ f:SetScript("OnEvent", function(_, event, arg1)
   else -- bags or equipment changed, or combat ended
     bagCache = nil
     if event == "PLAYER_EQUIPMENT_CHANGED" then fullSince = nil end
+    if event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
+      lootUnblocked()
+    end
     requestWatch()
     ns.Changed()
   end
@@ -765,6 +1023,10 @@ SlashCmdList.MAYFILL = function(msg)
     ns.Fill()
   elseif msg == "restack" then
     ns.Restack()
+  elseif msg == "room" then
+    ns.MakeRoom()
+  elseif msg == "loot" then
+    ns.SetLootMode(not DB.lootMode)
   elseif msg == "stop" then
     ns.Stop()
   elseif msg == "reset" then
@@ -785,6 +1047,9 @@ SlashCmdList.MAYFILL = function(msg)
     for i, id in ipairs(CDB.items) do
       print(TAG .. i .. ". " .. ns.ItemName(id) .. " x" .. (s.counts[id] or 0))
     end
+    local ml = ns.IsMasterLooter()
+    print(TAG .. "Master loot mode " .. (DB.lootMode and "on" or "off") .. " (" .. DB.roomSlots
+      .. " slots), master looter: " .. (ml == nil and "can't be read" or ml and "you" or "not you"))
     if CDB.useAny then print(TAG .. "then any other stackable item") end
     -- Every container, so a slot the server counts but we skip shows up.
     for _, bag in ipairs({ 0, 1, 2, 3, 4, -2, 5 }) do

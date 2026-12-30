@@ -24,13 +24,18 @@ you sell or use something you have to do it again. MayFill does it in one click.
   then uses any other stackable item (never quest items).
 - **Restack:** one click merges the split stacks back together, for when you
   need room to loot.
+- **Make room:** merges just enough split stacks to free a few slots (5, you
+  can change it) and keeps them free until you click Fill.
+- **Master loot mode:** for master looters who assign items to themselves.
+  Makes room after a boss kill and fills your bags again after you loot. See
+  below.
 - **Quick bar:** a small movable bar with the Warplate icon, the Weight of Duty state,
-  free slots, and **Restack** and **Auto** buttons, so you rarely need the
+  free slots, and **Make room**, **Restack**, **Loot** and **Auto** buttons, so you rarely need the
   window. The icon pulses when you can refill. Click it to fill, Shift-click
   to restack, right-click for the window.
 - **Buff lost:** a chat line when the buff drops and you can refill. Or switch
   on **Refill automatically** and MayFill fills again on its own (out of
-  combat; it pauses after a Restack until you click Fill again).
+  combat; it pauses after a Restack or Make room until you click Fill again).
 - **Safe:** never runs in combat, waits for the server to confirm each move,
   and stops if anything unexpected lands on your cursor.
 
@@ -45,6 +50,23 @@ With Baganator, items on your split list get a small blue marker in the top
 left corner. You can move or switch it off in Baganator's settings
 ("Icon Corners", entry "MayFill: split list").
 
+## Master loot mode
+
+Off by default. Switch it on with the **Loot** button on the quick bar, in
+`/fill`, or with `/fill loot`.
+
+1. A boss dies and you are the master looter. As soon as you are out of
+   combat, MayFill frees the number of slots you set.
+2. The quick bar says **Ready to loot**. Open the corpse and assign the items,
+   by hand or with your loot addon. MayFill never assigns anything itself.
+3. 20 seconds after you close the loot window, your bags are filled again,
+   also when Auto is off. Opening the corpse again restarts the wait. If you
+   never open a loot window, they are filled after 3 minutes.
+
+Wait for **Ready to loot** before you open the corpse: loot addons often
+assign items the moment the window opens. For trash, chests or anything else,
+use **Make room**. Weight of Duty drops while slots are free.
+
 ## Good to know
 
 - Special bags (quiver, ammo pouch, soul bag) only take their own kind of
@@ -58,10 +80,11 @@ left corner. You can move or switch it off in Baganator's settings
 
 - `/fill` (or `/mayfill`) opens the window.
 - `/fill go` fills your bags, `/fill restack` merges the stacks back,
-  `/fill stop` stops either.
+  `/fill room` makes room, `/fill stop` stops any of them.
+- `/fill loot` switches Master loot mode on or off.
 - `/fill auto` switches automatic refill on or off, `/fill reset` moves the
   quick bar back to the middle of the screen.
 - `/fill status` prints what MayFill sees (every container, and the
   Weight of Duty buff), `/fill debug` prints each move.
-- Key bindings for **Fill bags** and **Restack** are in the game's
+- Key bindings for **Fill bags**, **Restack** and **Make room** are in the game's
   Key Bindings menu under MayFill.

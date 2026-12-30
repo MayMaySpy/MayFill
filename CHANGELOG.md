@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.0-beta.1 (2026-12-30)
+
+Beta: Master loot mode has not been tried in a raid yet. Please report anything
+odd on GitHub.
+
+- Make room: frees a few slots (5, adjustable) by merging just enough split
+  stacks, and keeps them free until you click Fill. On the quick bar, in the
+  window, as `/fill room` and as a key binding.
+- Master loot mode (off by default): when you are the master looter and a boss
+  dies, MayFill makes room as soon as combat ends, and fills your bags again
+  20 seconds after you close the loot window.
+- The quick bar is wider, with the new Make room and Loot buttons.
+
 ## 1.0.1 (2026-12-22)
 
 - Much less work in combat: bags are only read again when they change, and

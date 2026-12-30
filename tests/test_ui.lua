@@ -17,9 +17,9 @@ local sums = {
   { wearing = false, buff = nil, free = 3, fillable = 3, special = 0, spare = 0, canFill = 0, hasSources = false, counts = {} },
 }
 local cur = 1
-local db = { pill = true, pillOnlyWarplate = true, autoRefill = true, chat = true }
+local db = { pill = true, pillOnlyWarplate = true, autoRefill = true, chat = true, lootMode = false, roomSlots = 5 }
 local cdb = { items = { 100, 200 }, useAny = false, touched = {} }
-local running
+local running, ready
 local ns = {
   TAG = "T: ", WARPLATE = 278452, MAX_ITEMS = 8,
   DB = function() return db end, CDB = function() return cdb end,
@@ -30,6 +30,8 @@ local ns = {
   AutoPaused = function() return true end,
   SetAuto = function(v) db.autoRefill = v end,
   Fill = function() end, Restack = function() end, AddItem = function() end, RemoveItem = function() end,
+  MakeRoom = function() end, SetLootMode = function(v) db.lootMode = v end, LootReady = function() return ready end,
+  SetRoomSlots = function(n) db.roomSlots = n end,
   MoveToFront = function() end, SetUseAny = function() end,
   BagStackables = function() return { { id = 300, count = 5, spare = 4 } } end,
 }
@@ -57,12 +59,21 @@ settle()
 T.check(MayFillBar:IsShown(), "quick bar while wearing the Warplate")
 running = "fill" settle()
 running = "restack" settle()
+running = "room" settle()
+T.check(U.find(MayFillBar, "Stop") ~= nil, "Make room turns into Stop while it runs")
 running = nil
+ready = true settle()
+T.check(U.plain(MayFillBar.text.text) == "Ready to loot", "quick bar says when it is ready to loot")
+T.check(U.overlaps(MayFillBar, "bar") == 0, "quick bar: nothing overlaps")
+ready = false
 ns.ResetBar()
-T.check(U.clickAll(MayFillBar) >= 3, "every quick bar button clicks")
+T.check(U.clickAll(MayFillBar) >= 5, "every quick bar button clicks")
 MayFillFrame:Show()
 T.check(U.clickAll(MayFillFrame) > 10, "every window control clicks")
 db.pillOnlyWarplate, db.pill, cur = false, true, 5
 settle()
+local before = db.roomSlots
+U.find(MayFillFrame, "+"):Click()
+T.check(db.roomSlots == before + 1, "the + button adds a slot to free")
 T.check(MayFillBar:IsShown(), "quick bar without the Warplate when set to always show")
 T.done()

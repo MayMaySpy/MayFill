@@ -5,4 +5,7 @@
   <Binding name="MAYFILL_RESTACK" category="BINDING_HEADER_MAYFILL">
     MayFill_Restack()
   </Binding>
+  <Binding name="MAYFILL_ROOM" category="BINDING_HEADER_MAYFILL">
+    MayFill_Room()
+  </Binding>
 </Bindings>
